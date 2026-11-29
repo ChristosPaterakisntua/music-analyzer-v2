@@ -14,6 +14,7 @@ from .utils import (
     FEELING_THRESHOLD,
     GENRE_THRESHOLD,
     SAVED_MODELS_DIR,
+    SEED,
     FloatArray,
     get_multilabel_metrics,
     micro_f1,
@@ -205,6 +206,8 @@ def run_epoch(
 def save_checkpoint(
     model: MusicAnalyzerModel,
     optimizer: torch.optim.Optimizer,
+    scheduler: torch.optim.lr_scheduler.LROnPlateau,
+    scaler: torch.amp.GradScaler,
     epoch: int,
     best_loss: float,
     epochs_without_improvement: int,
@@ -225,6 +228,8 @@ def save_checkpoint(
         the last epoch
     - model_state_dict : `dict[str, Any]`
     - optimizer_state_dict : `dict[str, Any]`
+    - scheduler_state_dict : `dict[str, Any]` adaptive learning rate 
+    - scaler_state_dict : `dict[str, Any]`
     - best_loss : `float`
     - epochs_without_improvement : `int`
     - train_loss_list : `list[float]`
@@ -240,6 +245,8 @@ def save_checkpoint(
         "optimizer_state_dict": optimizer.state_dict(),
         "best_loss": best_loss,
         "epochs_without_improvement": epochs_without_improvement,
+        "scheduler_state_dict": scheduler.state_dict(),
+        "scaler_state_dict": scaler.state_dict(),
         "train_loss_list": train_loss_list,
         "validation_loss_list": validation_loss_list,
         "train_genre_micro_f1_list": train_genre_micro_f1_list,
@@ -263,6 +270,7 @@ def train(
     learning_rate: float = LEARNING_RATE,
     weight_decay: float = WEIGHT_DECAY,
     checkpoint_path: str | Path | None = None,
+    resume: bool = True,
 ) -> None:
     """
     Trains the given model with the given dataloader.
@@ -313,6 +321,23 @@ def train(
         patience=3,
     )
 
+    scaler = torch.amp.GradScaler(device=device.type, enabled=(device.type == "cuda"))
+
+    best_checkpoint_path: Path = CHECKPOINT_DIR / Path(name).with_suffix(".pt")
+    last_checkpoint_path: Path = best_checkpoint_path.with_name(
+        f"{best_checkpoint_path.stem}_last.pt"
+    )
+    save_path: Path = SAVED_MODELS_DIR / Path(name).with_suffix(".pt")
+
+    load_path: Path | None = None
+    if checkpoint_path is not None:
+        load_path = Path(checkpoint_path)
+    elif resume:
+        if last_checkpoint_path.exists():
+            load_path = last_checkpoint_path
+        elif best_checkpoint_path.exists():
+            load_path = best_checkpoint_path
+
     start_epoch = 1
     best_validation_loss = float("inf")
     epochs_without_improvement = 0
@@ -323,14 +348,22 @@ def train(
     validation_genre_micro_f1_list: list[float] = []
     validation_feeling_micro_f1_list: list[float] = []
 
-    if checkpoint_path is not None:
+    if load_path is not None:
         saved_data = torch.load(
-            Path(checkpoint_path),
+            load_path,
             map_location=device,
             weights_only=False,
         )
         model.load_state_dict(saved_data["model_state_dict"])
         optimizer.load_state_dict(saved_data["optimizer_state_dict"])
+        scheduler.load_state_dict(saved_data["scheduler_state_dict"])
+        scaler.load_state_dict(saved_data["scaler_state_dict"])
+
+        if scalar_mean is None:
+            scalar_mean = saved_data.get("scalar_mean")
+        if scalar_std is None:
+            scalar_std = saved_data.get("scalar_std")
+        
         start_epoch = saved_data["epoch"] + 1
         best_validation_loss = saved_data["best_loss"]
         epochs_without_improvement = saved_data["epochs_without_improvement"]
@@ -343,12 +376,14 @@ def train(
             "validation_feeling_micro_f1_list"
         ]
 
-    checkpoint_path: Path = CHECKPOINT_DIR / Path(name).with_suffix(".pt")
-    save_path: Path = SAVED_MODELS_DIR / Path(name).with_suffix(".pt")
-
-    scaler = torch.amp.GradScaler(device=device.type, enabled=(device.type == "cuda"))
+        print(f"Continuing training from epoch {start_epoch}\n")
 
     for epoch in range(start_epoch, EPOCHS + 1):
+        # Ensure distinct batch shuffling per epoch after runtime restart
+        set_random_seed(SEED + epoch)
+        if getattr(train_data_loader, "generator", None) is not None:
+            train_data_loader.generator.manual_seed(SEED + epoch)
+
         train_metrics = run_epoch(
             model=model,
             data_loader=train_data_loader,
@@ -382,11 +417,11 @@ def train(
         print(
             f"Epoch {epoch:02d}/{EPOCHS}\n"
             f"LR: {current_learning_rate:.2e}\n"
-            "Train:"
+            "\nTrain:\n"
             f"\tloss: {train_metrics['loss']:.4f}\n"
             f"\tgenre_f1: {train_metrics['genre_micro_f1']:.4f}\n"
             f"\tfeeling_f1: {train_metrics['feeling_micro_f1']:.4f}\n"
-            "Validation:"
+            "\nValidation:\n"
             f"\tloss: {validation_metrics['loss']:.4f}\n"
             f"\tgenre_f1: {validation_metrics['genre_micro_f1']:.4f}\n"
             f"\tfeeling_f1: {validation_metrics['feeling_micro_f1']:.4f}\n"
@@ -399,6 +434,8 @@ def train(
             save_checkpoint(
                 model=model,
                 optimizer=optimizer,
+                scheduler=scheduler,
+                scaler=scaler,
                 epoch=epoch,
                 best_loss=best_validation_loss,
                 epochs_without_improvement=epochs_without_improvement,
@@ -410,22 +447,41 @@ def train(
                 validation_feeling_micro_f1_list=validation_feeling_micro_f1_list,
                 scalar_mean=scalar_mean,
                 scalar_std=scalar_std,
-                path=checkpoint_path,
+                path=best_checkpoint_path,
             )
 
         else:
             epochs_without_improvement += 1
 
+        save_checkpoint(
+            model=model,
+            optimizer=optimizer,
+            scheduler=scheduler,
+            scaler=scaler,
+            epoch=epoch,
+            best_loss=best_validation_loss,
+            epochs_without_improvement=epochs_without_improvement,
+            train_loss_list=train_loss_list,
+            validation_loss_list=validation_loss_list,
+            train_genre_micro_f1_list=train_genre_micro_f1_list,
+            train_feeling_micro_f1_list=train_feeling_micro_f1_list,
+            validation_genre_micro_f1_list=validation_genre_micro_f1_list,
+            validation_feeling_micro_f1_list=validation_feeling_micro_f1_list,
+            scalar_mean=scalar_mean,
+            scalar_std=scalar_std,
+            path=last_checkpoint_path,
+        )
+
         if epochs_without_improvement >= EARLY_STOPPING_PATIENCE:
             print(
-                "Early stopping: validation loss did not improve"
+                "Early stopping: validation loss did not improve "
                 f"for {EARLY_STOPPING_PATIENCE} epochs."
             )
             break
 
-    if checkpoint_path.exists():
+    if best_checkpoint_path.exists():
         save_path.parent.mkdir(parents=True, exist_ok=True)
-        copy(src=checkpoint_path, dst=save_path)
+        copy(src=best_checkpoint_path, dst=save_path)
         print(f"Training complete! Best validation loss: {best_validation_loss:.4f}")
         print(f"Best model: {save_path}")
     else:
