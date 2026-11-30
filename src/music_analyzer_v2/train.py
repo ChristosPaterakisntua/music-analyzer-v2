@@ -240,6 +240,7 @@ def save_checkpoint(
     - validation_feeling_micro_f1_list : `list[float]`
     """
     checkpoint: dict[str, Any] = {
+        "model_class": model.__class__.__name__,
         "epoch": epoch,
         "model_state_dict": model.state_dict(),
         "optimizer_state_dict": optimizer.state_dict(),

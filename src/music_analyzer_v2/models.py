@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import TypeVar
+from typing import TypeAlias
 
 import torch
 from torch import nn
@@ -571,18 +571,17 @@ class MusicAnalyzerModel1(nn.Module):
             raise ValueError("A segment length exceeds max_segments")
 
 
-# Generic type hint for all valid models
-MusicAnalyzerModel = TypeVar(
-    "MusicAnalyzerModel",
-    MusicAnalyzerModel0,
-    MusicAnalyzerModel1,
-)
+MusicAnalyzerModel: TypeAlias = MusicAnalyzerModel0 | MusicAnalyzerModel1
 
+MODEL_REGISTRY: dict[str, type[MusicAnalyzerModel]] = {
+    "MusicAnalyzerModel0": MusicAnalyzerModel0,
+    "MusicAnalyzerModel1": MusicAnalyzerModel1,
+}
 
 def load_saved_model(
     path: str | Path,
     device: torch.device,
-) -> tuple[MusicAnalyzerModel0, FloatArray | None, FloatArray | None]:
+) -> tuple[MusicAnalyzerModel, FloatArray | None, FloatArray | None]:
     """
     Loads a saved model plus, when available, the scalar normalizer that was
     fitted on the train split.
@@ -598,8 +597,20 @@ def load_saved_model(
     `None` for both `scalar_mean` and `scalar_std`.
     """
     saved_data = torch.load(Path(path), map_location=device, weights_only=False)
-    model = MusicAnalyzerModel0()
-    model.load_state_dict(saved_data["model_state_dict"])
+    state_dict = saved_data["model_state_dict"]
+    saved_class_name: str = saved_data.get("model_class")
+
+    if saved_class_name is not None:
+        if saved_class_name not in MODEL_REGISTRY:
+            raise ValueError(f"Unknown model class in checkpoint: {saved_class_name}")
+        model_cls = MODEL_REGISTRY[saved_class_name]
+    # Compatibility for models trained before this bug fix
+    else:
+        has_scalar_encoder = any(key.startswith("scalar_encoder.") for key in state_dict)
+        model_cls = MusicAnalyzerModel0 if has_scalar_encoder else MusicAnalyzerModel1
+    
+    model = model_cls()
+    model.load_state_dict(state_dict)
     model.to(device).eval()
 
     scalar_mean = saved_data.get("scalar_mean")
