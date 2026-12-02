@@ -517,3 +517,54 @@ def create_confusion_matrix(
     plt.grid(False)
     plt.tight_layout()
     plt.show()
+
+
+def summarize_training(model_path: str | Path) -> None:
+    """Always use last model NOT best"""
+    path = Path(model_path)
+    if not path.exists():
+        raise ValueError("Non-existent path")
+    if not path.stem.endswith("_last"):
+        raise ValueError("Use last model NOT best")
+
+    saved_data = torch.load(path, map_location="cpu", weights_only=False)
+
+    model_cls = saved_data.get("model_class", "Unknown")
+    total_epochs = saved_data["epoch"]
+    epochs_without_improvement = saved_data["epochs_without_improvement"]
+
+    metrics = [
+        ("Loss", saved_data["train_loss_list"], saved_data["validation_loss_list"]),
+        ("Genre F1", saved_data["train_genre_micro_f1_list"], saved_data["validation_genre_micro_f1_list"]),
+        ("Feeling F1", saved_data["train_feeling_micro_f1_list"], saved_data["validation_feeling_micro_f1_list"]),
+    ]
+
+    best_idx = int(np.argmin(saved_data["validation_loss_list"]))
+    best_epoch = best_idx + 1
+    epochs = range(1, len(saved_data["validation_loss_list"]) + 1)
+
+    print("=============== Training Summary ===============\n")
+    print(f"Model: {path.stem} ({model_cls})")
+    print(f"Epochs: {total_epochs} | Best epoch: {best_epoch} | Epochs without improvement: {epochs_without_improvement}")
+    print("\nBest Model Metrics:")
+    print(f"{'Metric':<13} {'Train':<10} {'Val':<10}")
+    for name, train_list, val_list in metrics:
+        print(f"{name:<13} {train_list[best_idx]:<10.4f} {val_list[best_idx]:<10.4f}")
+
+    _, axes = plt.subplots(1, 3, figsize=(15, 4))
+    for ax, (title, train_list, val_list) in zip(axes, metrics):
+        ax.plot(epochs, train_list, label="train")
+        ax.plot(epochs, val_list, label="validation")
+        ax.scatter(
+            [best_epoch, best_epoch],
+            [train_list[best_idx], val_list[best_idx]],
+            color="red",
+            zorder=5,
+            label=f"Best (ep {best_epoch})",
+        )
+        ax.set(title=title, xlabel="Epoch")
+        ax.legend()
+        ax.grid(True, alpha=0.3)
+
+    plt.tight_layout()
+    plt.show()
