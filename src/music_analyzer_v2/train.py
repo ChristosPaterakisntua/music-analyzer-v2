@@ -486,6 +486,6 @@ def train(
         copy(src=best_checkpoint_path, dst=save_path)
         print(f"Training complete! Best validation loss: {best_validation_loss:.4f}")
         print(f"Best model: {save_path}")
-        summarize_training(save_path)
+        summarize_training(last_checkpoint_path)
     else:
         print("Training was interrupted before the first checkpoint was saved.")
