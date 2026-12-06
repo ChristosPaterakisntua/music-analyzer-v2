@@ -19,16 +19,16 @@ FloatingArray = NDArray[np.floating]
 
 # =============== DATA ================
 
-GENRES = [
+GENRES: list[str] = [
     "classical",
     "soundtrack",
     "ambient",
-    "hip-hop",
+    "hip-hop/rap",
     "pop",
+    "easy listening",
     "rock",
     "jazz",
     "blues",
-    "rap",
     "R&B/soul",
     "techno",
     "latin",
@@ -40,12 +40,11 @@ GENRES = [
     "punk",
 ]
 
-FEELINGS = [
+FEELINGS: list[str] = [
     "happy",
     "uplifting",
     "energetic",
-    "calm",
-    "relaxing",
+    "calm/relaxing",
     "dreamy",
     "romantic",
     "nostalgic",

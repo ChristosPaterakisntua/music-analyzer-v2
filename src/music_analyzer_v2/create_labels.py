@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import csv
 import json
 from pathlib import Path
@@ -22,6 +23,7 @@ GENRE_SOURCES: dict[str, set[str]] = {
         "orchestral",
         "symphonic",
         "choir",
+        "medieval",
     },
     "soundtrack": {
         "soundtrack",
@@ -31,9 +33,14 @@ GENRE_SOURCES: dict[str, set[str]] = {
         "darkambient",
         "atmospheric",
         "newage",
+        "chillout",
+        "lounge",
+        "downtempo",
     },
-    "hip-hop": {
+    "hip-hop/rap": {
         "hiphop",
+        "rap",
+        "triphop",
     },
     "pop": {
         "pop",
@@ -42,6 +49,10 @@ GENRE_SOURCES: dict[str, set[str]] = {
         "poprock",
         "popfolk",
         "instrumentalpop",
+        "chanson",
+    },
+    "easy listening": {
+        "easylistening",
     },
     "rock": {
         "rock",
@@ -55,6 +66,8 @@ GENRE_SOURCES: dict[str, set[str]] = {
         "classicrock",
         "bluesrock",
         "punkrock",
+        "alternative",
+        "indie",
     },
     "jazz": {
         "jazz",
@@ -62,20 +75,22 @@ GENRE_SOURCES: dict[str, set[str]] = {
         "jazzfusion",
         "swing",
         "bossanova",
+        "fusion",
+        "improvisation",
     },
     "blues": {
         "blues",
         "bluesrock",
     },
-    "rap": {
-        "rap",
-    },
     "R&B/soul": {
         "rnb",
         "soul",
+        "funk",
+        "groove",
     },
     "techno": {
         "techno",
+        "minimal",
     },
     "latin": {
         "latin",
@@ -87,9 +102,14 @@ GENRE_SOURCES: dict[str, set[str]] = {
         "singersongwriter",
         "celtic",
         "country",
+        "world",
+        "ethno",
+        "chanson",
     },
     "metal": {
         "metal",
+        "hard",
+        "industrial",
     },
     "reggae": {
         "reggae",
@@ -121,7 +141,6 @@ GENRE_SOURCES: dict[str, set[str]] = {
         "club",
         "darkwave",
         "newwave",
-        "newage",
         "dub",
     },
     "dance/EDM": {
@@ -145,20 +164,79 @@ GENRE_SOURCES: dict[str, set[str]] = {
 
 
 FEELING_SOURCES: dict[str, set[str]] = {
-    "happy": {"happy"},
-    "uplifting": {"uplifting"},
-    "energetic": {"energetic"},
-    "calm": {"calm"},
-    "relaxing": {"relaxing"},
-    "dreamy": {"dream"},
-    "romantic": {"romantic"},
-    "nostalgic": set(),
-    "melancholic": {"melancholic"},
-    "sad": {"sad"},
-    "dark": {"dark"},
-    "tense": set(),
-    "aggressive": set(),
-    "epic": {"epic"},
+    "happy": {
+        "happy",
+        "positive",
+        "fun",
+        "upbeat",
+        "funny",
+        "party",
+        "summer",
+        "children",
+        "holiday",
+    },
+    "uplifting": {
+        "uplifting",
+        "inspiring",
+        "motivational",
+        "hopeful",
+    },
+    "energetic": {
+        "energetic",
+        "fast",
+        "groovy",
+        "sport",
+        "party",
+    },
+    "calm/relaxing": {
+        "calm",
+        "relaxing",
+        "meditative",
+        "soft",
+        "slow",
+        "nature",
+    },
+    "dreamy": {
+        "dream",
+        "space",
+        "soundscape",
+        "deep",
+    },
+    "romantic": {
+        "romantic",
+        "love",
+    },
+    "nostalgic": {
+        "retro",
+        "ballad",
+    },
+    "melancholic": {
+        "melancholic",
+        "emotional",
+        "ballad",
+    },
+    "sad": {
+        "sad",
+    },
+    "dark": {
+        "dark",
+    },
+    "tense": {
+        "drama",
+        "dramatic",
+        "trailer",
+    },
+    "aggressive": {
+        "action",
+        "powerful",
+        "heavy",
+    },
+    "epic": {
+        "epic",
+        "adventure",
+        "trailer",
+        "powerful",
+    },
 }
 
 # paths now come from music_analyzer_v2.utils (env-overridable, CWD-independent):
@@ -178,6 +256,26 @@ class LabelEntry(TypedDict):
     genres: list[str]
     feelings: list[str]
     split: str
+
+
+def validate_mappings() -> None:
+    """Ensure source mappings match utils.GENRES and utils.FEELINGS with no empty sets."""
+    if set(GENRE_SOURCES) != set(GENRES):
+        missing = set(GENRES) - set(GENRE_SOURCES)
+        extra = set(GENRE_SOURCES) - set(GENRES)
+        raise ValueError(f"GENRE_SOURCES mismatch (missing={missing}, extra={extra})")
+
+    if set(FEELING_SOURCES) != set(FEELINGS):
+        missing = set(FEELINGS) - set(FEELING_SOURCES)
+        extra = set(FEELING_SOURCES) - set(FEELINGS)
+        raise ValueError(f"FEELING_SOURCES mismatch (missing={missing}, extra={extra})")
+
+    empty_genres = [k for k, v in GENRE_SOURCES.items() if not v]
+    empty_feelings = [k for k, v in FEELING_SOURCES.items() if not v]
+    if empty_genres or empty_feelings:
+        raise ValueError(
+            f"Empty source sets found (genres={empty_genres}, feelings={empty_feelings})"
+        )
 
 
 def read_split_file(path: Path) -> dict[str, TrackMetadata]:
@@ -308,10 +406,29 @@ def create_entries_for_split(
     return entries
 
 
+def print_class_distribution(entries: list[LabelEntry]) -> None:
+    """Print per-class counts on the train split."""
+    train_entries = [e for e in entries if e["split"] == "train"]
+    if not train_entries:
+        return
+
+    genre_counts = Counter(g for e in train_entries for g in e["genres"])
+    feeling_counts = Counter(f for e in train_entries for f in e["feelings"])
+
+    print(f"\nTrain genre counts ({len(train_entries)} tracks):")
+    for g in GENRES:
+        print(f"  {g:<16} {genre_counts[g]}")
+
+    print(f"\nTrain feeling counts ({len(train_entries)} tracks):")
+    for f in FEELINGS:
+        print(f"  {f:<16} {feeling_counts[f]}")
+
+
 def main(
     check: bool = False,
     delete_if_invalid: bool = False,
 ) -> None:
+    validate_mappings()
     entries: list[LabelEntry] = []
 
     for split in SPLITS:
@@ -336,6 +453,7 @@ def main(
 
     print(f"Total: {len(entries)} tracks")
     print(f"Created: {LABELS_PATH.resolve()}")
+    print_class_distribution(entries)
 
 
 if __name__ == "__main__":
