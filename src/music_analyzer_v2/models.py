@@ -574,13 +574,14 @@ class ConvBlock2(nn.Module):
     """
     Basic CNN block:
 
-    Conv2D -> BatchNorm -> GELU -> MaxPool
+    Conv2D -> BatchNorm -> GELU -> MaxPool -> Dropout
     """
 
     def __init__(
         self,
         in_channels: int,
         out_channels: int,
+        dropout: float = 0.0,
     ) -> None:
         super().__init__()
 
@@ -604,6 +605,7 @@ class ConvBlock2(nn.Module):
             nn.GELU(),
             nn.MaxPool2d(kernel_size=2),
             # (b, C_out, H_out/2, W_out/2)
+            nn.Dropout2d(dropout),
         )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
@@ -631,16 +633,16 @@ class SegmentCNN2(nn.Module):
         self.cnn = nn.Sequential(
             # for n_mels = 128, frames = 216
             # (b, 1, 128, 216)
-            ConvBlock2(in_channels=1, out_channels=32),   
+            ConvBlock2(in_channels=1, out_channels=32, dropout=0.0),   
             # 1 * 32 * 9 + 2 * 32 
             # (b, 32, 64, 108)
-            ConvBlock2(in_channels=32, out_channels=64),
+            ConvBlock2(in_channels=32, out_channels=64, dropout=0.0),
             # 32 * 64 * 9 + 2 * 64
             # (b, 64, 32, 54)
-            ConvBlock2(in_channels=64, out_channels=128),
+            ConvBlock2(in_channels=64, out_channels=128, dropout=0.1),
             # 64 * 128 * 9 + 128 * 2
             # (b, 128, 16, 27)
-            ConvBlock2(in_channels=128, out_channels=256),   
+            ConvBlock2(in_channels=128, out_channels=256, dropout=0.1),   
             # 128 * 256 * 9 + 256 * 2
             # (b, 256, 8, 13)
             
@@ -653,13 +655,13 @@ class SegmentCNN2(nn.Module):
         self.projection = nn.Sequential(
             nn.Flatten(), 
             # (b, 256 * 4 * 1) = (b, 1024)
+            nn.Dropout(dropout),
             nn.Linear(256 * 4, embedding_dim), 
             # 1024 * 256 + 256 = 262_400
             # (b, 256)
             nn.GELU(),
             nn.LayerNorm(embedding_dim), 
             # 2 * 256
-            nn.Dropout(dropout),
         )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
@@ -677,12 +679,16 @@ class MLPHead(nn.Module):
         embedding dimension before
     out_dim: `int`
         number of genres or feelings (classes)
+    hidden_size: `int`
+        hidden embedding size, default: `128`
+    dropout: `float`
+        dropout percentage before last linear layer, default: `0.2`
     """
     def __init__(
         self,
         in_dim: int,
         out_dim: int,
-        hidden_size: int = 256,
+        hidden_size: int = 128,
         dropout: float = 0.2,
     ):
         super().__init__()
@@ -705,7 +711,7 @@ class MusicAnalyzerModel2(nn.Module):
         num_feelings: int = len(FEELINGS),
         segment_embedding_dim: int = 256,
         gru_hidden_size: int = 128,
-        dropout: float = 0.2,
+        dropout: float = 0.35,
     ):
         super().__init__()
 
@@ -715,7 +721,10 @@ class MusicAnalyzerModel2(nn.Module):
         if num_feelings <= 0:
             raise ValueError("num_feelings must be positive")
 
-        self.segment_encoder = SegmentCNN2(embedding_dim=segment_embedding_dim)        
+        self.segment_encoder = SegmentCNN2(
+            embedding_dim=segment_embedding_dim,
+            dropout=dropout,
+        )        
 
         self.segment_gru = nn.GRU(
             input_size=segment_embedding_dim,
@@ -726,6 +735,7 @@ class MusicAnalyzerModel2(nn.Module):
 
         # The BiGRU has 2 directions and Masked avg, max => 4
         song_embedding_dim = 4 * gru_hidden_size 
+        self.embedding_dropout = nn.Dropout(dropout)
 
         # independent non-linear heads for each task
         self.genre_head = MLPHead(
@@ -819,7 +829,9 @@ class MusicAnalyzerModel2(nn.Module):
         )
         gru_max_pool = masked_for_max.max(dim=1).values
 
-        song_embedding = torch.cat([gru_mean_pool, gru_max_pool], dim=1)
+        song_embedding = self.embedding_dropout(
+            torch.cat([gru_mean_pool, gru_max_pool], dim=1)
+        )
         
         genre_logits = self.genre_head(song_embedding)
         feeling_logits = self.feeling_head(song_embedding)

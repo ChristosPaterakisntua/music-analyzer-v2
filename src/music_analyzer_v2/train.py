@@ -356,6 +356,14 @@ def train(
             map_location=device,
             weights_only=False,
         )
+
+        epochs_without_improvement = saved_data["epochs_without_improvement"]
+
+        if epochs_without_improvement >= EARLY_STOPPING_PATIENCE:
+            print("Training is already complete! Here's a summary:")
+            summarize_training(last_checkpoint_path)
+            return 
+                
         model.load_state_dict(saved_data["model_state_dict"])
         optimizer.load_state_dict(saved_data["optimizer_state_dict"])
         scheduler.load_state_dict(saved_data["scheduler_state_dict"])
@@ -368,7 +376,6 @@ def train(
         
         start_epoch = saved_data["epoch"] + 1
         best_validation_loss = saved_data["best_loss"]
-        epochs_without_improvement = saved_data["epochs_without_improvement"]
         train_loss_list = saved_data["train_loss_list"]
         validation_loss_list = saved_data["validation_loss_list"]
         train_genre_micro_f1_list = saved_data["train_genre_micro_f1_list"]
